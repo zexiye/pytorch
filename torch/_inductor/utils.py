@@ -131,21 +131,16 @@ from torch._dynamo.device_interface import get_interface_for_device
 
 @functools.cache
 def get_gpu_type() -> str:
-    avail_gpus = [t for t in _gpu_types() if get_interface_for_device(t).is_available()]
-    if len(avail_gpus) == 1:
-        return avail_gpus[0]
-    # Coexistence disambiguation: PrivateUse1 first, matching the
-    # priority of C++ getAccelerator().  Guard that the accelerator is
-    # actually present and GPU-class; otherwise fall through to the
-    # first available GPU (or "cuda" if none).
-    acc = torch.accelerator.current_accelerator()
-    if acc is not None and is_gpu(acc.type) and acc.type in avail_gpus:
-        return acc.type
-    # Fallthrough: return the first available GPU (dict-registration order,
-    # best-effort), or "cuda" if none are available.
-    return avail_gpus[0] if avail_gpus else "cuda"
+    avail_gpus = [x for x in GPU_TYPES if getattr(torch, x).is_available()]
+    if not len(avail_gpus) <= 1:
+        raise AssertionError(
+            f"Expected at most 1 available GPU type, got {len(avail_gpus)}: {avail_gpus}"
+        )
+    gpu_type = "cuda" if len(avail_gpus) == 0 else avail_gpus.pop()
+    return gpu_type
 
 
+from torch._dynamo.device_interface import get_interface_for_device
 from torch._dynamo.utils import detect_fake_mode
 from torch.autograd import DeviceType
 from torch.autograd.profiler_util import EventList
@@ -1159,16 +1154,13 @@ def get_kernel_metadata(
 
         for node in inductor_nodes:
             formatted_node = node.format_node(include_tensor_metadata=True)
-            if formatted_node is not None and torch.version.hip:
-                # AMDGCN asm strings can contain newlines, which propagate
-                # into format_node() output.  Split so every line gets the
-                # comment prefix; otherwise bare newlines break the wrapper.
-                detailed_metadata.extend(
-                    f"{wrapper.comment}   {line}"
-                    for line in formatted_node.splitlines()
-                )
-            else:
-                detailed_metadata.append(f"{wrapper.comment}   {formatted_node}")
+            # Asm strings can contain newlines, which propagate into
+            # format_node() output.  Split so every line gets the comment
+            # prefix; otherwise bare newlines break the wrapper.
+            detailed_metadata.extend(
+                f"{wrapper.comment}   {line}"
+                for line in str(formatted_node).splitlines()
+            )
 
         detailed_metadata.append(f"{wrapper.comment}   return {','.join(all_writes)}")
 
@@ -3549,11 +3541,7 @@ def is_triton_fp8_dtype_supported(
 
 
 def device_need_guard(device: str) -> bool:
-    try:
-        iface = get_interface_for_device(device)
-    except NotImplementedError:
-        return False
-    return iface.is_gpu() and iface.exposes_streams()
+    return device != "mps" and is_gpu(device)  # TODO: MPS does not expose streams now
 
 
 def needs_fallback_due_to_atomic_add_limitations(dtype: torch.dtype) -> bool:
